@@ -37,8 +37,7 @@ import {
   compressImageFileToBlob,
   blobToDataUrl,
 } from "../utils/images";
-import { idbSet } from "../utils/persist";
-import { uploadBgToCloudinary, uploadLogoToCloudinary, isCloudinaryConfigured, getCloudinaryConfigError } from "../cloudinary";
+import { uploadImage } from "../uploadService";
 
 interface SecurityConsoleProps {
   prizes: Prize[];
@@ -1108,41 +1107,21 @@ export default function SecurityConsole({
                         if (!file) return;
                         void (async () => {
                           setBgUploadError(null);
-                          const validation = validateImageUploadFile(file, { maxFileSizeBytes: 30 * 1024 * 1024, allowedMimeTypes: ["image/png", "image/jpeg", "image/webp", "image/avif", "image/bmp"] });
+                          const validation = validateImageUploadFile(file, { maxFileSizeBytes: 10 * 1024 * 1024, allowedMimeTypes: ["image/png", "image/jpeg", "image/webp"] });
                           if (!validation.ok) { setBgUploadError(validation.error ?? "Invalid"); return; }
                           try {
                             setBgUploading(true);
                             const compressed = await compressImageFileToBlob(file, { maxWidth: 1920, maxHeight: 1080, mimeType: "image/webp", quality: 0.9 });
-                            idbSet("bg", compressed).catch(() => {});
 
-                            // 先显示本地 blob 预览
-                            const blobUrl = URL.createObjectURL(compressed);
-                            pendingBgBlobUrlRef.current = blobUrl;
-                            onUpdateCustomBg?.(blobUrl);
-
-                            let bgUrl: string;
-                            if (isCloudinaryConfigured()) {
-                              try {
-                                bgUrl = await uploadBgToCloudinary(compressed);
-                              } catch {
-                                bgUrl = await blobToDataUrl(compressed);
-                              }
+                            const result = await uploadImage(compressed, "bg");
+                            if (result.success && result.url) {
+                              onUpdateCustomBg?.(result.url);
                             } else {
-                              bgUrl = await blobToDataUrl(compressed);
+                              setBgUploadError(result.error || (lang === "zh" ? "背景图上传失败，请检查 Firebase 配置" : "Gagal mengunggah background, periksa konfigurasi Firebase"));
                             }
-
-                            if (pendingBgBlobUrlRef.current) {
-                              URL.revokeObjectURL(pendingBgBlobUrlRef.current);
-                              pendingBgBlobUrlRef.current = null;
-                            }
-                            onUpdateCustomBg?.(bgUrl);
                           } catch (e) {
                             const errMsg = e instanceof Error ? e.message : "";
-                            if (!isCloudinaryConfigured()) {
-                              setBgUploadError(`⚠️ ${getCloudinaryConfigError()}`);
-                            } else {
-                              setBgUploadError(errMsg || (lang === "zh" ? "背景上传失败" : "Gagal mengunggah background"));
-                            }
+                            setBgUploadError(errMsg || (lang === "zh" ? "背景图上传失败" : "Gagal mengunggah background"));
                           } finally {
                             setBgUploading(false);
                           }
@@ -1245,38 +1224,17 @@ export default function SecurityConsole({
                           if (!validation.ok) { setLogoUploadError(validation.error ?? "Invalid"); return; }
                           try {
                             setLogoUploading(true);
-                            const blob = await compressImageFileToBlob(file, { maxWidth: 600, maxHeight: 200, mimeType: "image/webp", quality: 0.9 });
-                            // 保存到 IndexedDB，保证刷新后 Logo 不丢失
-                            idbSet("logo", blob).catch(() => {});
+                            const blob = await compressImageFileToBlob(file, { maxWidth: 600, maxHeight: 200, mimeType: "image/png", quality: 0.9 });
 
-                            // 先显示本地 blob 预览
-                            const blobUrl = URL.createObjectURL(blob);
-                            pendingLogoBlobUrlRef.current = blobUrl;
-                            onUpdateCustomLogo?.(blobUrl);
-
-                            let logoUrl: string;
-                            if (isCloudinaryConfigured()) {
-                              try {
-                                logoUrl = await uploadLogoToCloudinary(blob);
-                              } catch {
-                                logoUrl = await blobToDataUrl(blob);
-                              }
+                            const result = await uploadImage(blob, "logo");
+                            if (result.success && result.url) {
+                              onUpdateCustomLogo?.(result.url);
                             } else {
-                              logoUrl = await blobToDataUrl(blob);
+                              setLogoUploadError(result.error || (lang === "zh" ? "Logo 上传失败，请检查 Firebase 配置" : "Gagal mengunggah logo, periksa konfigurasi Firebase"));
                             }
-
-                            if (pendingLogoBlobUrlRef.current) {
-                              URL.revokeObjectURL(pendingLogoBlobUrlRef.current);
-                              pendingLogoBlobUrlRef.current = null;
-                            }
-                            onUpdateCustomLogo?.(logoUrl);
                           } catch (e) {
                             const errMsg = e instanceof Error ? e.message : "";
-                            if (!isCloudinaryConfigured()) {
-                              setLogoUploadError(`⚠️ Logo 已保存。${getCloudinaryConfigError()}`);
-                            } else {
-                              setLogoUploadError(errMsg || (lang === "zh" ? "Logo 上传失败" : "Gagal mengunggah logo"));
-                            }
+                            setLogoUploadError(errMsg || (lang === "zh" ? "Logo 上传失败" : "Gagal mengunggah logo"));
                           } finally {
                             setLogoUploading(false);
                           }

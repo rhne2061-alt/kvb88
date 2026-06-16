@@ -8,15 +8,40 @@ service cloud.firestore {
     function isSignedIn() {
       return request.auth != null;
     }
-    
+
+    function isAdmin() {
+      return request.auth != null && request.auth.token.admin === true;
+    }
+
     match /settings/global {
       allow read: if true;
-      allow write: if true;
+      allow write: if isAdmin();
     }
-    
+
     match /draws/{drawId} {
       allow read: if true;
-      allow write: if true;
+      allow create: if isAdmin();
+      allow update, delete: if isAdmin();
+    }
+
+    match /prizes/{prizeId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /invitationCodes/{code} {
+      allow read: if isAdmin();
+      allow write: if isAdmin();
+    }
+
+    match /participants/{id} {
+      allow read: if isAdmin();
+      allow write: if isAdmin();
+    }
+
+    match /auditLogs/{id} {
+      allow read: if isAdmin();
+      allow write: if isAdmin();
     }
   }
 }

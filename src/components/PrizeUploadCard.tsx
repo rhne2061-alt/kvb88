@@ -1,10 +1,9 @@
-import React, { useRef, useState } from "react";
+import React, { useState } from "react";
 import { Undo2, Redo2, Upload, ImagePlus } from "lucide-react";
 import { Prize } from "../types";
 import { PrizeGraphic } from "./PrizeGraphic";
-import { compressImageFileToBlob, validateImageUploadFile, blobToDataUrl } from "../utils/images";
-import { uploadPrizeToCloudinary, isCloudinaryConfigured } from "../cloudinary";
-import { idbSet } from "../utils/persist";
+import { compressImageFileToBlob, validateImageUploadFile } from "../utils/images";
+import { uploadImage, UploadType } from "../uploadService";
 
 interface PrizeUploadCardProps {
   prize: Prize;
@@ -37,7 +36,6 @@ export const PrizeUploadCard: React.FC<PrizeUploadCardProps> = ({
 }) => {
   const [uploading, setUploading] = useState<"thumb" | "large" | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
-  const pendingBlobUrlRef = useRef<string | null>(null);
 
   const handleUpload = (kind: "thumb" | "large") => async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -66,46 +64,38 @@ export const PrizeUploadCard: React.FC<PrizeUploadCardProps> = ({
         quality: kind === "thumb" ? 0.88 : 0.92,
       });
 
-      // 保存到 IndexedDB，即使 Cloudinary 失败刷新后也能恢复
-      const dbKey = kind === "thumb" ? `prize_img_thumb_${prize.id}` : `prize_img_large_${prize.id}`;
-      idbSet(dbKey, blob).catch(() => {});
+      const uploadType: UploadType = kind === "thumb" ? "prize_thumb" : "prize_large";
+      const result = await uploadImage(blob, uploadType, prize.id);
 
-      const blobUrl = URL.createObjectURL(blob);
-      pendingBlobUrlRef.current = blobUrl;
-
-      // 立即显示本地 blob 预览
-      if (kind === "thumb") {
-        onUpload(blobUrl);
-      } else {
-        onUploadLarge(blobUrl);
+      if (!result.success) {
+        const msg = lang === "zh"
+          ? `图片上传失败: ${result.error || "未知错误"}`
+          : `Gambar gagal diunggah: ${result.error || "error tidak diketahui"}`;
+        setLocalError(msg);
+        onUploadError(msg);
+        return;
       }
 
-      let finalUrl: string;
-      if (isCloudinaryConfigured()) {
-        try {
-          finalUrl = await uploadPrizeToCloudinary(blob, prize.id);
-        } catch {
-          finalUrl = await blobToDataUrl(blob);
-        }
-      } else {
-        finalUrl = await blobToDataUrl(blob);
-      }
-
-      if (pendingBlobUrlRef.current) {
-        URL.revokeObjectURL(pendingBlobUrlRef.current);
-        pendingBlobUrlRef.current = null;
+      if (!result.url) {
+        const msg = lang === "zh"
+          ? "图片上传失败：未返回有效的 URL"
+          : "Gambar gagal diunggah: URL tidak valid";
+        setLocalError(msg);
+        onUploadError(msg);
+        return;
       }
 
       if (kind === "thumb") {
-        onUpload(finalUrl);
+        onUpload(result.url);
       } else {
-        onUploadLarge(finalUrl);
+        onUploadLarge(result.url);
       }
-    } catch {
+    } catch (err) {
       const msg = lang === "zh"
-        ? "图片上传成功但已转为本地编码，所有用户均可看到"
-        : "Gambar berhasil diunggah, semua pengguna dapat melihatnya";
+        ? `图片处理失败: ${err instanceof Error ? err.message : "未知错误"}`
+        : `Gambar gagal diproses: ${err instanceof Error ? err.message : "error tidak diketahui"}`;
       setLocalError(msg);
+      onUploadError(msg);
     } finally {
       setUploading(null);
     }

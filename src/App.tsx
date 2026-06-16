@@ -34,6 +34,7 @@ import ConfettiEffect from "./components/ConfettiEffect";
 import { PrizeGraphic } from "./components/PrizeGraphic";
 import { subscribeToGlobalSettings, saveGlobalSettings, subscribeToDraws, saveDraw } from "./firebase";
 import { idbGet, idbSet, idbDel, lsSet, lsRemove } from "./utils/persist";
+import { apiClient } from "./api/client";
 
 // =========================================================================
 // 💡 全局默认配置（全局同步器）：如果您已经拿到了 Google Apps Script 网页应用连接（即 /exec 结尾的长链接）
@@ -85,13 +86,21 @@ const maskCode = (code: string) => {
   return trimmed + "XX";
 };
 
+const isValidImageUrl = (url: string | undefined): boolean => {
+  if (!url) return false;
+  if (url.startsWith("blob:")) return false;
+  if (url.startsWith("data:image/")) return false;
+  return url.startsWith("https://");
+};
+
 const stripBase64FromPrize = (p: Prize): Prize => {
   const cleaned = { ...p };
-  // blob: URL 是会话级临时地址，同步到 Firebase 无意义
-  if (cleaned.customImageBase64?.startsWith("blob:")) {
+  // blob: 和 data:image/ URL 是临时地址或本地数据，不能保存到 Firebase
+  // 生产环境只允许保存 HTTPS URL
+  if (!isValidImageUrl(cleaned.customImageBase64)) {
     cleaned.customImageBase64 = undefined;
   }
-  if (cleaned.customImageLargeBase64?.startsWith("blob:")) {
+  if (!isValidImageUrl(cleaned.customImageLargeBase64)) {
     cleaned.customImageLargeBase64 = undefined;
   }
   return cleaned;
@@ -122,54 +131,7 @@ export default function App() {
     return INITIAL_PRIZES;
   });
 
-  // 跟踪从 IndexedDB 恢复的 blob URL，用于卸载时统一释放
-  const restoredBlobUrlsRef = useRef<Map<string, { thumb?: string; large?: string }>>(new Map());
-  useEffect(() => {
-    const map = restoredBlobUrlsRef.current;
-    return () => {
-      for (const entry of map.values()) {
-        if (entry.thumb) URL.revokeObjectURL(entry.thumb);
-        if (entry.large) URL.revokeObjectURL(entry.large);
-      }
-      map.clear();
-    };
-  }, []);
-
-  // 启动时从 IndexedDB 恢复奖品图（即使 Cloudinary 失败或 blob URL 已过期）
-  useEffect(() => {
-    const PRIZE_IDS = INITIAL_PRIZES.map(p => p.id);
-    Promise.all(
-      PRIZE_IDS.flatMap(id => [
-        idbGet(`prize_img_thumb_${id}`).then(blob => ({ id, kind: "thumb" as const, blob })),
-        idbGet(`prize_img_large_${id}`).then(blob => ({ id, kind: "large" as const, blob })),
-      ]),
-    ).then((results) => {
-      setPrizes(prev => {
-        let changed = false;
-        const updated = prev.map(p => {
-          const thumbResult = results.find(r => r.id === p.id && r.kind === "thumb");
-          const largeResult = results.find(r => r.id === p.id && r.kind === "large");
-          let copy = { ...p };
-          const entry = restoredBlobUrlsRef.current.get(p.id) ?? {};
-          if (thumbResult?.blob instanceof Blob && !copy.customImageBase64) {
-            if (entry.thumb) URL.revokeObjectURL(entry.thumb);
-            copy.customImageBase64 = URL.createObjectURL(thumbResult.blob);
-            entry.thumb = copy.customImageBase64;
-            changed = true;
-          }
-          if (largeResult?.blob instanceof Blob && !copy.customImageLargeBase64) {
-            if (entry.large) URL.revokeObjectURL(entry.large);
-            copy.customImageLargeBase64 = URL.createObjectURL(largeResult.blob);
-            entry.large = copy.customImageLargeBase64;
-            changed = true;
-          }
-          restoredBlobUrlsRef.current.set(p.id, entry);
-          return copy;
-        });
-        return changed ? updated : prev;
-      });
-    }).catch(() => {});
-  }, []);
+  
 
   const [recentDraws, setRecentDraws] = useState<DrawResult[]>(() => {
     try {
@@ -342,15 +304,7 @@ export default function App() {
   const customBgBlobRef = useRef<string | null>(null);
   const customBgCloudRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    idbGet("bg").then((blob) => {
-      if (blob instanceof Blob) {
-        const url = URL.createObjectURL(blob);
-        customBgBlobRef.current = url;
-        setCustomBgRaw(url);
-      }
-    }).catch(() => {});
-  }, []);
+  
 
   const customBgHistoryRef = useRef<string[]>([]);
   const customBgFutureRef = useRef<string[]>([]);
@@ -400,33 +354,8 @@ export default function App() {
     });
   };
 
-  useEffect(() => {
-    if (customBg && customBg.startsWith("blob:")) {
-      fetch(customBg)
-        .then((r) => r.blob())
-        .then((blob) => idbSet("bg", blob))
-        .catch(() => {});
-    }
-  }, [customBg]);
-
   const [customLogo, setCustomLogoRaw] = useState<string>("");
   const logoBlobRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    idbGet("logo").then((blob) => {
-      if (blob instanceof Blob) {
-        const url = URL.createObjectURL(blob);
-        logoBlobRef.current = url;
-        setCustomLogoRaw(url);
-      } else {
-        const saved = localStorage.getItem("kvb_custom_logo");
-        if (saved) setCustomLogoRaw(saved);
-      }
-    }).catch(() => {
-      const saved = localStorage.getItem("kvb_custom_logo");
-      if (saved) setCustomLogoRaw(saved);
-    });
-  }, []);
 
   const [isFirebaseLoaded, setIsFirebaseLoaded] = useState(false);
   const lastCloudDocs = useRef<any>({});
@@ -578,16 +507,24 @@ export default function App() {
     }
   };
 
-  const handleOperatorLoginSubmit = (e: React.FormEvent) => {
+  const handleOperatorLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanPin = operatorPinInput.trim();
-    if (cleanPin === "888000") {
+    
+    if (!cleanPin) {
+      setLoginError(lang === "zh" ? "请输入管理员 PIN" : "Silakan masukkan PIN admin");
+      return;
+    }
+
+    const result = await apiClient.adminLogin({ pin: cleanPin });
+    
+    if (result.success) {
       setOperatorMode(true);
       setShowOperatorLogin(false);
       setOperatorPinInput("");
       setLoginError("");
     } else {
-      setLoginError("🔑 PIN salah. Gunakan PIN Kepatuhan KVB!");
+      setLoginError(lang === "zh" ? "🔑 PIN 错误，请使用正确的管理员 PIN" : "🔑 PIN salah. Gunakan PIN admin yang benar!");
     }
   };
 
@@ -1284,12 +1221,14 @@ export default function App() {
     >
       {/* Fixed Background Image Layer */}
       <div className="fixed inset-0 z-[-1] w-full h-full bg-[#030712] pointer-events-none">
-        <img
-          src={customBg || ""}
-          alt=""
-          className={`absolute inset-0 w-full h-full transition-opacity duration-300 ${customBg ? "opacity-100" : "opacity-0"}`}
-          style={{ objectFit: "cover", objectPosition: "center" }}
-        />
+        {customBg && (
+          <img
+            src={customBg}
+            alt=""
+            className="absolute inset-0 w-full h-full transition-opacity duration-300 opacity-100"
+            style={{ objectFit: "cover", objectPosition: "center" }}
+          />
+        )}
         {/* Subtle dark overlay gradient for readability and design premium finish */}
         <div className="absolute inset-0 bg-gradient-to-b from-transparent via-[#030712]/30 to-[#030712]/80" />
       </div>
